@@ -23,6 +23,7 @@ effort_level = "low"  # "none" | "low" | "medium" | "high"; omit for providers t
 
 [gui]
 # language = "pl"  # interface language; default "en". `memy gui --language` overrides.
+# theme = "~/.config/memy/theme.toml"  # colors and styles; default is Dear PyGui's dark theme (see README)
 
 [embed]
 base_url = "http://localhost:11434/v1"

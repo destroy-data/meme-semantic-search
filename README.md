@@ -190,6 +190,25 @@ description does not find the meme.
 The GUI is in English by default; switch to Polish with `[gui] language = "pl"`
 in the config or `uv run memy gui --language pl`.
 
+To change the GUI's colors, point `[gui] theme` at a TOML theme file. Names are
+Dear PyGui's `mvThemeCol_` and `mvStyleVar_` constants without the prefix;
+anything left out keeps the default dark theme:
+
+```toml
+[colors]   # "#RRGGBB" or "#RRGGBBAA"
+WindowBg = "#A89058"
+Text = "#3A1A00"
+Button = "#C0A870"
+
+[styles]   # a number or [x, y]
+FrameRounding = 0
+FramePadding = [4, 3]
+
+[app]      # memy's own text colors
+key = "#6B2020"   # shortcut keys and description field names
+hint = "#70532D"  # hints and status text
+```
+
 Every command accepts `--config FILE` after its name; the default is
 `config.toml`. For example:
 

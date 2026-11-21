@@ -5,15 +5,18 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections import Counter, deque
 from contextlib import closing
 from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
@@ -53,6 +56,96 @@ def page_key(names: tuple[str, ...], fallback: int) -> int:
 
 KEY_COLOR = (255, 215, 80, 255)
 HINT_COLOR = (140, 140, 140, 255)
+
+RGBA = tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class Theme:
+    """A `[gui] theme` file: ImGui colors and styles plus memy's own colors."""
+
+    colors: list[tuple[int, RGBA]] = field(default_factory=list)
+    styles: list[tuple[int, float, float]] = field(default_factory=list)
+    key_color: RGBA = KEY_COLOR
+    hint_color: RGBA = HINT_COLOR
+
+
+def parse_color(value: object, where: str) -> RGBA:
+    if isinstance(value, str) and re.fullmatch(
+        r"#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?", value
+    ):
+        channels = [int(value[i : i + 2], 16) for i in range(1, len(value), 2)]
+        return (*channels, 255)[:4]
+    raise ValueError(f"{where}: expected a #RRGGBB or #RRGGBBAA color, got {value!r}")
+
+
+def theme_constant(prefix: str, name: str, where: str) -> int:
+    value = getattr(dpg, f"{prefix}{name}", None)
+    if isinstance(value, int):
+        return value
+    raise ValueError(f"{where}: Dear PyGui has no {prefix}{name}")
+
+
+def load_theme(path: str) -> Theme:
+    """Read and validate a theme file before any window opens.
+
+    [colors] and [styles] use Dear PyGui's mvThemeCol_/mvStyleVar_ names
+    without the prefix; [app] may set `key` and `hint`.
+    """
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"theme {path}: {error}") from None
+    unknown = set(data) - {"colors", "styles", "app"}
+    if unknown:
+        raise ValueError(f"theme {path}: unknown tables {', '.join(sorted(unknown))}")
+
+    colors = [
+        (
+            theme_constant("mvThemeCol_", name, f"theme colors.{name}"),
+            parse_color(value, f"theme colors.{name}"),
+        )
+        for name, value in data.get("colors", {}).items()
+    ]
+    styles = []
+    for name, value in data.get("styles", {}).items():
+        where = f"theme styles.{name}"
+        target = theme_constant("mvStyleVar_", name, where)
+        values = value if isinstance(value, list) else [value]
+        if not (
+            1 <= len(values) <= 2
+            and all(
+                isinstance(v, int | float) and not isinstance(v, bool) for v in values
+            )
+        ):
+            raise ValueError(f"{where}: expected a number or [x, y], got {value!r}")
+        styles.append(
+            (target, float(values[0]), float(values[-1]) if len(values) == 2 else -1.0)
+        )
+    app = data.get("app", {})
+    unknown = set(app) - {"key", "hint"}
+    if unknown:
+        raise ValueError(f"theme app: unknown colors {', '.join(sorted(unknown))}")
+    return Theme(
+        colors,
+        styles,
+        parse_color(app["key"], "theme app.key") if "key" in app else KEY_COLOR,
+        parse_color(app["hint"], "theme app.hint") if "hint" in app else HINT_COLOR,
+    )
+
+
+def apply_theme(theme: Theme) -> None:
+    """Bind the theme to every item; call after dpg.create_context()."""
+    if not (theme.colors or theme.styles):
+        return
+    with dpg.theme() as handle, dpg.theme_component(dpg.mvAll):
+        for target, rgba in theme.colors:
+            dpg.add_theme_color(target, rgba, category=dpg.mvThemeCat_Core)
+        for target, x, y in theme.styles:
+            dpg.add_theme_style(target, x, y, category=dpg.mvThemeCat_Core)
+    dpg.bind_theme(handle)
+
 
 DEBOUNCE_S = 0.3  # idle time after the last keystroke before we search
 PAGE_STEP = 10  # results skipped by PageUp/PageDown
@@ -211,8 +304,9 @@ FONT_CANDIDATES = [
 
 
 class App:
-    def __init__(self, cfg: dict) -> None:
+    def __init__(self, cfg: dict, theme: Theme | None = None) -> None:
         self.cfg = cfg
+        self.theme = theme or Theme()
         self.con = common.connect(cfg["db_path"], check_same_thread=False)
         self.paths: list[str] = []
         self.current_idx: int = -1
@@ -287,6 +381,7 @@ class App:
         dpg.create_context()
         # Process callbacks on the render thread.
         dpg.configure_app(manual_callback_management=True)
+        apply_theme(self.theme)
 
         with dpg.font_registry():
             font_path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
@@ -400,6 +495,19 @@ class App:
                     width=SPLITTER_WIDTH,
                     height=-FOOTER_SPACE,
                 )
+                # A bar, not a button: invisible until hovered, keeps the hover
+                # color while dragged (a pressed color reads as a click), and
+                # without the frame border a theme may give buttons.
+                with (
+                    dpg.theme() as splitter_theme,
+                    dpg.theme_component(dpg.mvButton),
+                ):
+                    dpg.add_theme_color(dpg.mvThemeCol_Button, (0, 0, 0, 0))
+                    hovered = dict(self.theme.colors).get(dpg.mvThemeCol_ButtonHovered)
+                    if hovered:
+                        dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, hovered)
+                    dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 0)
+                dpg.bind_item_theme("pane_splitter", splitter_theme)
                 with dpg.tooltip("pane_splitter"):
                     dpg.add_text(_("Drag to resize the panels."))
                 with dpg.child_window(
@@ -476,7 +584,9 @@ class App:
                         callback=lambda: self.step_comparison(1),
                     )
                     dpg.add_text("", tag="compare_position")
-                    dpg.add_text("", tag="compare_queue_status", color=HINT_COLOR)
+                    dpg.add_text(
+                        "", tag="compare_queue_status", color=self.theme.hint_color
+                    )
                 with (
                     dpg.group(tag="compare_image_row", horizontal=True),
                     dpg.group(tag="compare_image_info"),
@@ -485,7 +595,7 @@ class App:
                     dpg.add_text(
                         _("Click the image to enlarge it."),
                         tag="compare_image_hint",
-                        color=HINT_COLOR,
+                        color=self.theme.hint_color,
                     )
                     dpg.add_button(
                         label=_("Copy comparison"),
@@ -551,7 +661,7 @@ class App:
                                     ),
                                     tag=f"compare_missing_{side}",
                                     show=False,
-                                    color=HINT_COLOR,
+                                    color=self.theme.hint_color,
                                 )
                                 dpg.add_button(
                                     label=_("Describe and embed this meme"),
@@ -579,7 +689,9 @@ class App:
                 with dpg.table_row():
                     dpg.add_text("", tag="status")
                     dpg.add_text(
-                        _("— F1: shortcuts"), tag="status_hint", color=HINT_COLOR
+                        _("— F1: shortcuts"),
+                        tag="status_hint",
+                        color=self.theme.hint_color,
                     )
 
         dpg.add_window(
@@ -638,7 +750,7 @@ class App:
             dpg.add_table_column()
             for keys, what in shortcuts():
                 with dpg.table_row():
-                    dpg.add_text(keys, color=KEY_COLOR)
+                    dpg.add_text(keys, color=self.theme.key_color)
                     dpg.add_text(what)
 
         dpg.create_viewport(title="mem search", width=1280, height=800)
@@ -2122,7 +2234,9 @@ class App:
                     for side, fields in enumerate(values):
                         with dpg.group():
                             if self.compare_variants[side] in self.variants:
-                                dpg.add_text(key or _("Description"), color=KEY_COLOR)
+                                dpg.add_text(
+                                    key or _("Description"), color=self.theme.key_color
+                                )
                                 dpg.add_text(
                                     fields.get(key, _("(missing field)")), wrap=wrap
                                 )
@@ -2218,7 +2332,9 @@ class App:
         wrap_w = max(200, pane_w - 20)
         for key, value in description_fields(raw):
             if key is not None:
-                dpg.add_text(f"{key}:", parent="preview_desc", color=KEY_COLOR)
+                dpg.add_text(
+                    f"{key}:", parent="preview_desc", color=self.theme.key_color
+                )
                 dpg.add_text(value, parent="preview_desc", wrap=wrap_w, indent=16)
             else:
                 dpg.add_text(value, parent="preview_desc", wrap=wrap_w)
@@ -2498,7 +2614,12 @@ def run(args: argparse.Namespace, cfg: dict) -> None:
         i18n.set_language(language)
     except ValueError as error:
         sys.exit(f"memy gui: {error}")
-    App(cfg).run()
+    theme_path = cfg.get("gui", {}).get("theme")
+    try:
+        theme = load_theme(theme_path) if theme_path else Theme()
+    except ValueError as error:
+        sys.exit(f"memy gui: {error}")
+    App(cfg, theme).run()
 
 
 def main(argv: list[str] | None = None) -> None:

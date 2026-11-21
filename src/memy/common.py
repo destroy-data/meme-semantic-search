@@ -39,6 +39,9 @@ def load_config(path: str | Path) -> dict:
     describe = cfg.get("describe", {})
     if describe.get("codex_profile"):
         describe["codex_profile"] = resolve_config_path(describe["codex_profile"], base)
+    gui = cfg.get("gui", {})
+    if gui.get("theme"):
+        gui["theme"] = resolve_config_path(gui["theme"], base)
     if describe.get("backend") == "codex-cli" and describe.get("codex_profile"):
         load_codex_profile(describe)
     return cfg

@@ -35,8 +35,8 @@ External projects import memy as a library (for example as an editable path
 dependency without the `gui` extra). These functions are the stable API; any
 change to their signature or behavior requires a note in the commit message:
 
-1. `memy.common.load_config(path) -> dict` — relative `db_path`, `image_dir` and
-   `[describe].codex_profile` resolve against the config file's directory after
+1. `memy.common.load_config(path) -> dict` — relative `db_path`, `image_dir`,
+   `[describe].codex_profile` and `[gui].theme` resolve against the config file's directory after
    `~` expansion; `exclude_paths` stays relative to `image_dir`.
 2. `memy.common.connect(db_path, *, check_same_thread=True) -> sqlite3.Connection`
 3. `memy.search.search(con, embed_cfg, query, top_n, *, embedding_weight=0.5, variant=None, exact=False) -> list[str]`
